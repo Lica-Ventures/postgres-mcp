@@ -21,6 +21,9 @@ from mcp.shared.auth import OAuthToken
 
 logger = logging.getLogger(__name__)
 
+# Used only when Auth0 omits expires_in from a token response.
+DEFAULT_EXPIRES_IN = 3600
+
 
 @dataclass
 class PendingAuth:
@@ -102,7 +105,8 @@ class Auth0ProxyProvider:
             resource=params.resource,
         )
 
-        scope_str = " ".join({"openid"} | set(scopes))
+        # offline_access makes Auth0 issue a refresh token; it is sent to Auth0 only, not stored as an MCP scope.
+        scope_str = " ".join(sorted({"openid", "offline_access"} | set(scopes)))
         auth_params = {
             "client_id": self.client_id,
             "redirect_uri": self.callback_url,
@@ -160,7 +164,7 @@ class Auth0ProxyProvider:
         return OAuthToken(
             access_token=access_token,
             token_type="Bearer",
-            expires_in=3600,
+            expires_in=data.get("expires_in") or DEFAULT_EXPIRES_IN,
             refresh_token=refresh_token_str,
             scope=" ".join(scopes),
         )
@@ -188,6 +192,11 @@ class Auth0ProxyProvider:
                     "scope": " ".join(effective_scopes),
                 },
             )
+            if 400 <= resp.status_code < 500:
+                # Expired, revoked or reused (rotation) refresh token: tell the client to sign in again.
+                logger.info("Auth0 rejected refresh token: %s %s", resp.status_code, resp.text)
+                self._refresh_tokens.pop(refresh_token.token, None)
+                raise TokenError("invalid_grant", "Refresh token was rejected by the identity provider")
             resp.raise_for_status()
             tokens = resp.json()
 
@@ -209,7 +218,7 @@ class Auth0ProxyProvider:
         return OAuthToken(
             access_token=new_access,
             token_type="Bearer",
-            expires_in=3600,
+            expires_in=tokens.get("expires_in") or DEFAULT_EXPIRES_IN,
             refresh_token=new_refresh,
             scope=" ".join(effective_scopes),
         )
@@ -273,6 +282,7 @@ class Auth0ProxyProvider:
         self._codes[our_code] = {
             "access_token": tokens["access_token"],
             "refresh_token": tokens.get("refresh_token"),
+            "expires_in": tokens.get("expires_in"),
             "scopes": pending.scopes,
             "client_id": pending.client_id,
             "code_challenge": pending.code_challenge,
