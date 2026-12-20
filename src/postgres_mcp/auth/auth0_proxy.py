@@ -19,6 +19,9 @@ from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import OAuthClientInformationFull
 from mcp.shared.auth import OAuthToken
 
+from .auth0 import McpAccessToken
+from .auth0 import is_dev_claim
+
 logger = logging.getLogger(__name__)
 
 # Used only when Auth0 omits expires_in from a token response.
@@ -314,10 +317,11 @@ class Auth0ProxyProvider:
         scope_claim = payload.get("scope", "")
         scopes = scope_claim.split() if isinstance(scope_claim, str) else []
         client_id = str(payload.get("azp") or payload.get("client_id") or payload["sub"])
-        return AccessToken(
+        return McpAccessToken(
             token=token,
             client_id=client_id,
             scopes=scopes,
             expires_at=int(payload["exp"]),
             resource=self.audience,
+            is_dev=is_dev_claim(payload),
         )

@@ -22,6 +22,20 @@ logger = logging.getLogger(__name__)
 _proxy_provider: Auth0ProxyProvider | None = None
 
 
+DEV_CLAIM = "mcp_dev"
+
+
+class McpAccessToken(AccessToken):
+    """Access token plus whether its user may use the developer database login."""
+
+    is_dev: bool = False
+
+
+def is_dev_claim(payload: dict[str, Any]) -> bool:
+    # Only a boolean true counts, so a malformed claim fails closed.
+    return payload.get(DEV_CLAIM) is True
+
+
 @dataclass(frozen=True)
 class Auth0Config:
     """Runtime configuration for Auth0-backed MCP auth."""
@@ -124,12 +138,13 @@ class Auth0TokenVerifier(TokenVerifier):
         client_id = str(payload.get("azp") or payload.get("client_id") or payload["sub"])
         expires_at = int(payload["exp"]) if payload.get("exp") is not None else None
 
-        return AccessToken(
+        return McpAccessToken(
             token=token,
             client_id=client_id,
             scopes=token_scopes,
             expires_at=expires_at,
             resource=self.config.resource_server_url,
+            is_dev=is_dev_claim(payload),
         )
 
 

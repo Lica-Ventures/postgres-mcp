@@ -12,6 +12,7 @@ from typing import Literal
 from typing import Union
 
 import mcp.types as types
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -96,12 +97,22 @@ class AccessMode(str, Enum):
 
 # Global variables
 db_connection = DbConnPool()
+# Set at startup when DATABASE_URI_RESTRICTED is configured; then only developer tokens use db_connection.
+restricted_db_connection: DbConnPool | None = None
 current_access_mode = AccessMode.UNRESTRICTED
 shutdown_in_progress = False
 
 
+def _is_dev_request() -> bool:
+    return bool(getattr(get_access_token(), "is_dev", False))
+
+
 async def get_sql_driver() -> Union[SqlDriver, SafeSqlDriver]:
-    """Get the appropriate SQL driver based on the current access mode."""
+    """Get the SQL driver for the current request's user and the current access mode."""
+    if restricted_db_connection is not None and not _is_dev_request():
+        logger.debug("Using restricted database login with SafeSqlDriver (non-developer request)")
+        return SafeSqlDriver(sql_driver=SqlDriver(conn=restricted_db_connection), timeout=30)
+
     base_driver = SqlDriver(conn=db_connection)
 
     if current_access_mode == AccessMode.RESTRICTED:
@@ -686,6 +697,17 @@ async def main():
             "The MCP server will start but database operations will fail until a valid connection is established.",
         )
 
+    restricted_url = os.environ.get("DATABASE_URI_RESTRICTED")
+    if restricted_url:
+        global restricted_db_connection
+        # Assigned before connecting, so a failed connect still never falls back to the developer login.
+        restricted_db_connection = DbConnPool()
+        try:
+            await restricted_db_connection.pool_connect(restricted_url)
+            logger.info("Connected restricted database login; only developer tokens use DATABASE_URI")
+        except Exception as e:
+            logger.warning(f"Could not connect restricted database login: {obfuscate_password(str(e))}")
+
     # Set up proper shutdown handling
     try:
         loop = asyncio.get_running_loop()
@@ -727,6 +749,8 @@ async def shutdown(sig=None):
     # Close database connections
     try:
         await db_connection.close()
+        if restricted_db_connection is not None:
+            await restricted_db_connection.close()
         logger.info("Closed database connections")
     except Exception as e:
         logger.error(f"Error closing database connections: {e}")
